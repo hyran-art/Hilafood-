@@ -168,7 +168,15 @@ async function getStatus(url, env) {
 }
 async function adminGet(request, env) {
   if (!isAdmin(request, env)) return json({ error: "رمز مدیریت معتبر نیست." }, 401);
-  const result = await env.DB.prepare("SELECT id,payer_name,phone,tracking_number,items_json,amount,status,created_at FROM mamanyar_payment_requests ORDER BY created_at DESC LIMIT 100").all();
+  // رسیدهای تأییدشده پس از ۷ روز از فهرست مدیریت و اطلاعات هویتی پاک می‌شوند.
+  // رکورد حداقلی و entitlementها حفظ می‌شوند تا دسترسی خریداری‌شده قطع نشود.
+  const retentionCutoff = new Date(Date.now() - 7 * 86400000).toISOString();
+  if (env.EITAA_TOKEN) {
+    const empty = await encryptPii("", env);
+    await env.DB.prepare("UPDATE mamanyar_payment_requests SET payer_name=?,phone=?,tracking_number=? WHERE status='approved' AND reviewed_at IS NOT NULL AND reviewed_at<=?")
+      .bind(empty, empty, empty, retentionCutoff).run();
+  }
+  const result = await env.DB.prepare("SELECT id,payer_name,phone,tracking_number,items_json,amount,status,created_at FROM mamanyar_payment_requests WHERE NOT (status='approved' AND reviewed_at IS NOT NULL AND reviewed_at<=?) ORDER BY created_at DESC LIMIT 100").bind(retentionCutoff).all();
   const requests = await Promise.all((result.results || []).map(async row => ({
     ...row,
     payer_name: await decryptPii(row.payer_name, env),
