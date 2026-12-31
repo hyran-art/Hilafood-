@@ -162,9 +162,16 @@ async function getStatus(url, env) {
   if (!/^[a-f0-9]{64}$/.test(key)) return json({ entitlements: [] });
   const accessHash = await hash(key);
   const result = await env.DB.prepare(
-    "SELECT e.entitlement_id AS id,e.starts_at AS startsAt,e.expires_at AS expiresAt FROM mamanyar_entitlements e JOIN mamanyar_payment_requests p ON p.id=e.request_id WHERE p.access_hash=? AND p.status='approved' AND e.expires_at>?"
+    "SELECT e.entitlement_id AS id,e.starts_at AS startsAt,e.expires_at AS expiresAt,p.items_json AS purchaseItems FROM mamanyar_entitlements e JOIN mamanyar_payment_requests p ON p.id=e.request_id WHERE p.access_hash=? AND p.status='approved' AND e.expires_at>?"
   ).bind(accessHash, new Date().toISOString()).all();
-  return json({ entitlements: result.results || [] });
+  const entitlements = (result.results || []).filter(item => {
+    if (item.id !== "growth_full") return true;
+    try {
+      const purchases = JSON.parse(item.purchaseItems || "[]");
+      return purchases.some(purchase => ["growth", "asqbook"].includes(purchase.id));
+    } catch { return false; }
+  }).map(({ purchaseItems, ...item }) => item);
+  return json({ entitlements });
 }
 async function adminGet(request, env) {
   if (!isAdmin(request, env)) return json({ error: "رمز مدیریت معتبر نیست." }, 401);
