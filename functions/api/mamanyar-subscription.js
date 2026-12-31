@@ -94,8 +94,13 @@ async function sendReceipt(env, message, file) {
   form.set("caption", message);
   form.set("file", file, file.name || "mamanyar-receipt");
   const response = await fetch(base + "/sendFile", { method: "POST", body: form });
-  const result = await response.json().catch(() => ({}));
-  if (!response.ok || result.ok !== true) throw new Error("ارسال رسید به ایتا ناموفق بود.");
+  const responseText = await response.text();
+  let result = {};
+  try { result = JSON.parse(responseText); } catch {}
+  if (!response.ok || result.ok !== true) {
+    const detail = String(result.description || result.error || responseText || "پاسخ نامعتبر از ایتا").slice(0, 300);
+    throw new Error("Eitaa API HTTP " + response.status + ": " + detail);
+  }
 }
 function isAdmin(request, env) {
   const secret = request.headers.get("x-admin-secret") || "";
@@ -144,9 +149,11 @@ async function submit(request, env) {
     "وضعیت: در انتظار بررسی و تأیید مدیر"
   ].join("\n");
   try { await sendReceipt(env, message, file); }
-  catch {
+  catch (error) {
+    // Keep the provider response in server logs for diagnosis; never log the bot token or receipt.
+    console.error("Mamanyar Eitaa sendFile failed:", error?.message || "unknown error");
     await env.DB.prepare("DELETE FROM mamanyar_payment_requests WHERE id = ?").bind(id).run();
-    return json({ error: "ارسال رسید به ایتا انجام نشد؛ درخواست ثبت نشد. تنظیمات ربات را بررسی کنید." }, 502);
+    return json({ error: "ارسال رسید به ایتا انجام نشد؛ درخواست ثبت نشد. لطفاً چند دقیقه بعد دوباره تلاش کنید." }, 502);
   }
   return json({ ok: true, requestId: id, accessKey, status: "pending", amount });
 }
