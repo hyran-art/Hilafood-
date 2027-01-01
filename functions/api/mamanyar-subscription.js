@@ -126,7 +126,7 @@ function getChosenItems(planId, selected) {
   return chosen.map(id => ({ id, ...CATALOG[id] }));
 }
 async function isReviewCouponValid(code) {
-  const normalized = String(code || "").trim().toUpperCase();
+  const normalized = String(code || "").normalize("NFKC").replace(/[\\u200B-\\u200D\\uFEFF\\s]/g, "").replace(/[۰-۹]/g, d => String("۰۱۲۳۴۵۶۷۸۹".indexOf(d))).replace(/[٠-٩]/g, d => String("٠١٢٣٤٥٦٧٨٩".indexOf(d))).toUpperCase();
   if (!normalized || normalized.length > 40) return false;
   return (await hash(normalized)) === EITAA_REVIEW_COUPON_HASH;
 }
