@@ -79,6 +79,9 @@ async function ensureTables(db, env) {
         .bind(payerEnc, phoneEnc, trackingEnc, lookup, row.id).run();
     }
   }
+  await db.prepare(`CREATE TABLE IF NOT EXISTS mamanyar_eitaa_welcome (
+    user_id TEXT PRIMARY KEY, sent_at TEXT NOT NULL
+  )`).run();
   await db.prepare(`CREATE TABLE IF NOT EXISTS mamanyar_entitlements (
     id INTEGER PRIMARY KEY AUTOINCREMENT, request_id TEXT NOT NULL,
     entitlement_id TEXT NOT NULL, starts_at TEXT NOT NULL, expires_at TEXT NOT NULL,
@@ -157,6 +160,71 @@ async function submit(request, env) {
   }
   return json({ ok: true, requestId: id, accessKey, status: "pending", amount });
 }
+async function validateEitaaInitData(raw, token) {
+  if (!raw || typeof raw !== "string" || raw.length > 10000 || !token) return null;
+  const params = new URLSearchParams(raw);
+  const receivedHash = params.get("hash") || "";
+  if (!/^[a-f0-9]{64}$/i.test(receivedHash)) return null;
+  const pairs = [];
+  for (const [key, value] of params.entries()) {
+    if (key === "hash") continue;
+    pairs.push([key, value]);
+  }
+  pairs.sort((a, b) => a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0);
+  const checkString = pairs.map(([key, value]) => key + "=" + value).join("\n");
+  const webAppKey = await crypto.subtle.importKey("raw", encoder.encode("WebAppData"), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  const secret = await crypto.subtle.sign("HMAC", webAppKey, encoder.encode(token));
+  const signingKey = await crypto.subtle.importKey("raw", secret, { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  const calculated = hex(await crypto.subtle.sign("HMAC", signingKey, encoder.encode(checkString)));
+  const a = encoder.encode(calculated.toLowerCase()), c = encoder.encode(receivedHash.toLowerCase());
+  if (a.length !== c.length) return null;
+  let mismatch = 0;
+  for (let i = 0; i < a.length; i++) mismatch |= a[i] ^ c[i];
+  if (mismatch !== 0) return null;
+  const authDate = Number(params.get("auth_date") || 0);
+  const now = Math.floor(Date.now() / 1000);
+  if (!Number.isFinite(authDate) || authDate < now - 86400 || authDate > now + 60) return null;
+  let user;
+  try { user = JSON.parse(params.get("user") || "null"); } catch { return null; }
+  if (!user || !/^\d{1,20}$/.test(String(user.id || ""))) return null;
+  return user;
+}
+async function sendWelcome(request, env) {
+  let body;
+  try { body = await request.json(); } catch { return json({ error: "درخواست نامعتبر است." }, 400); }
+  const token = env.EITAA_APP_TOKEN || env.EITAA_TOKEN;
+  if (!token) return json({ error: "توکن برنامه ایتا روی سرور تنظیم نشده است." }, 503);
+  const user = await validateEitaaInitData(String(body.initData || ""), token);
+  if (!user) return json({ error: "اطلاعات ورود ایتا معتبر یا تازه نیست." }, 401);
+  const userId = String(user.id);
+  const existing = await env.DB.prepare("SELECT user_id FROM mamanyar_eitaa_welcome WHERE user_id=?").bind(userId).first();
+  if (existing) return json({ ok: true, alreadySent: true });
+  if (user.allows_write_to_pm !== true && body.permissionGranted !== true)
+    return json({ ok: false, permissionRequired: true });
+  const reserved = await env.DB.prepare("INSERT OR IGNORE INTO mamanyar_eitaa_welcome (user_id,sent_at) VALUES (?,?)")
+    .bind(userId, new Date().toISOString()).run();
+  if (!(reserved.meta?.changes > 0)) return json({ ok: true, alreadySent: true });
+  try {
+    const response = await fetch("https://eitaayar.ir/api/app/sendMessage", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        token,
+        chat_id: user.id,
+        text: "🌷 به ماماهیلا خوش آمدید!\n\nهمراه هوشمند مادر و کودک؛ برای آگاهی از رشد، تغذیه و مراقبت کودک در کنار شما هستیم. امیدواریم تجربه‌ای آرام و کاربردی داشته باشید. 💜"
+      })
+    });
+    let result = {};
+    try { result = await response.json(); } catch {}
+    if (!response.ok || result.ok !== true || result.result !== "success")
+      throw new Error("Eitaa welcome API rejected the message");
+    return json({ ok: true, sent: true });
+  } catch (error) {
+    await env.DB.prepare("DELETE FROM mamanyar_eitaa_welcome WHERE user_id=?").bind(userId).run();
+    console.error("Mamanyar welcome message failed:", error?.message || "unknown error");
+    return json({ error: "ارسال پیام خوش‌آمدگویی انجام نشد." }, 502);
+  }
+}
 async function getStatus(url, env) {
   const key = url.searchParams.get("key") || "";
   if (!/^[a-f0-9]{64}$/.test(key)) return json({ entitlements: [] });
@@ -231,6 +299,10 @@ export async function onRequest({ request, env }) {
   try {
     await ensureTables(env.DB, env);
     const url = new URL(request.url);
+    if (request.method === "POST" && request.headers.get("content-type")?.includes("application/json")) {
+      let actionBody; try { actionBody = await request.clone().json(); } catch { actionBody = {}; }
+      if (actionBody.action === "welcome") return sendWelcome(request, env);
+    }
     if (request.method === "POST" && request.headers.get("content-type")?.includes("multipart/form-data")) return submit(request, env);
     if (request.method === "GET" && url.searchParams.has("key")) return getStatus(url, env);
     if (request.method === "GET") return adminGet(request, env);
