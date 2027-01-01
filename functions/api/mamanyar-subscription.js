@@ -143,7 +143,6 @@ async function submit(request, env) {
   const payer = String(form.get("payer_name") || "").trim().slice(0, 100);
   const tracking = String(form.get("tracking_number") || "").trim().slice(0, 80);
   const consent = String(form.get("privacy_consent") || "") === "true";
-  if (!env.EITAA_TOKEN) return json({ error: "تنظیمات امن سرور پرداخت کامل نیست." }, 503);
   const planId = String(form.get("plan_id") || "").trim();
   let selected = [];
   try { selected = JSON.parse(String(form.get("items") || "[]")); } catch {}
@@ -155,6 +154,7 @@ async function submit(request, env) {
   const couponValid = couponCode ? await isReviewCouponValid(couponCode) : false;
   if (couponCode && !couponValid) return json({ error: "کد تخفیف معتبر نیست." }, 400);
   const amount = couponValid ? 0 : regularAmount;
+  if (!couponValid && !env.EITAA_TOKEN) return json({ error: "تنظیمات امن سرور پرداخت کامل نیست." }, 503);
   if (!couponValid && payer.length < 2) return json({ error: "نام پرداخت‌کننده را وارد کنید." }, 400);
   if (!couponValid && !consent) return json({ error: "رضایت ارسال اطلاعات برای بررسی پرداخت ثبت نشده است." }, 400);
   if (amount > 0 && (!file || typeof file.arrayBuffer !== "function" || !/^image\/(jpeg|png|webp)$/.test(file.type) || file.size < 1 || file.size > 5 * 1024 * 1024))
@@ -195,12 +195,14 @@ async function submit(request, env) {
     couponValid ? "وضعیت: کد معتبر؛ خرید به‌صورت خودکار تأیید و فعال شد." : "",
     couponValid ? "" : "وضعیت: در انتظار بررسی و تأیید مدیر"
   ].filter(Boolean).join("\n");
-  try { await sendReceipt(env, message, file); }
-  catch (error) {
-    // Keep the provider response in server logs for diagnosis; never log the bot token or receipt.
-    console.error("Mamanyar Eitaa sendFile failed:", error?.message || "unknown error");
-    await env.DB.prepare("DELETE FROM mamanyar_payment_requests WHERE id = ?").bind(id).run();
-    return json({ error: "ارسال رسید به ایتا انجام نشد؛ درخواست ثبت نشد. لطفاً چند دقیقه بعد دوباره تلاش کنید." }, 502);
+  if (!couponValid) {
+    try { await sendReceipt(env, message, file); }
+    catch (error) {
+      // Keep the provider response in server logs for diagnosis; never log the bot token or receipt.
+      console.error("Mamanyar Eitaa sendFile failed:", error?.message || "unknown error");
+      await env.DB.prepare("DELETE FROM mamanyar_payment_requests WHERE id = ?").bind(id).run();
+      return json({ error: "ارسال رسید به ایتا انجام نشد؛ درخواست ثبت نشد. لطفاً چند دقیقه بعد دوباره تلاش کنید." }, 502);
+    }
   }
   return json({ ok: true, requestId: id, accessKey, status: couponValid ? "approved" : "pending", amount });
 }
