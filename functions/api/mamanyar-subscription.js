@@ -91,6 +91,15 @@ async function ensureTables(db, env) {
 async function sendReceipt(env, message, file) {
   if (!env.EITAA_TOKEN || !env.EITAA_CHAT_ID) throw new Error("تنظیمات ربات ایتا کامل نیست.");
   const base = `https://eitaayar.ir/api/${encodeURIComponent(env.EITAA_TOKEN)}`;
+  if (!file) {
+    const response = await fetch("https://eitaayar.ir/api/app/sendMessage", {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ token: env.EITAA_TOKEN, chat_id: env.EITAA_CHAT_ID, text: message })
+    });
+    let result = {}; try { result = await response.json(); } catch {}
+    if (!response.ok || result.ok !== true || result.result !== "success") throw new Error("Eitaa sendMessage failed");
+    return;
+  }
   const form = new FormData();
   form.set("chat_id", env.EITAA_CHAT_ID);
   form.set("title", "رسید پرداخت مامان‌یار");
@@ -109,6 +118,25 @@ function isAdmin(request, env) {
   const secret = request.headers.get("x-admin-secret") || "";
   return Boolean(env.ADMIN_KEY && secret.length >= 16 && secret === env.ADMIN_KEY);
 }
+const EITAA_REVIEW_COUPON_HASH = "06000c1cf2474053fcc295b3f18d84854fdef6bb47335648c17ce05d352de873";
+function getChosenItems(planId, selected) {
+  const chosen = planId ? [planId] : Array.isArray(selected) ? [...new Set(selected.map(x => String(x?.id || x)).slice(0, 10))] : [];
+  if (!chosen.length || chosen.some(id => !CATALOG[id])) return null;
+  if (chosen.length > 1 && chosen.some(id => ["monthly","quarterly","six_months","yearly"].includes(id))) return null;
+  return chosen.map(id => ({ id, ...CATALOG[id] }));
+}
+async function isReviewCouponValid(code) {
+  const normalized = String(code || "").trim().toUpperCase();
+  if (!normalized || normalized.length > 40) return false;
+  return (await hash(normalized)) === EITAA_REVIEW_COUPON_HASH;
+}
+async function validateCoupon(request) {
+  let body; try { body = await request.json(); } catch { return json({ error: "درخواست نامعتبر است." }, 400); }
+  const items = getChosenItems(String(body.plan_id || "").trim(), body.items);
+  if (!items) return json({ error: "بسته انتخاب‌شده معتبر نیست." }, 400);
+  if (!await isReviewCouponValid(body.coupon_code)) return json({ error: "کد تخفیف معتبر نیست." }, 400);
+  return json({ ok: true, discount: items.reduce((sum, item) => sum + item.price, 0), amount: 0, reviewOnly: true });
+}
 async function submit(request, env) {
   const form = await request.formData();
   const file = form.get("receipt");
@@ -120,17 +148,19 @@ async function submit(request, env) {
   const planId = String(form.get("plan_id") || "").trim();
   let selected = [];
   try { selected = JSON.parse(String(form.get("items") || "[]")); } catch {}
-  if (!file || typeof file.arrayBuffer !== "function" || !/^image\/(jpeg|png|webp)$/.test(file.type) || file.size < 1 || file.size > 5 * 1024 * 1024)
-    return json({ error: "رسید باید تصویر JPG، PNG یا WebP و حداکثر ۵ مگابایت باشد." }, 400);
+  if (amount > 0 && (!file || typeof file.arrayBuffer !== "function" || !/^image\/(jpeg|png|webp)$/.test(file.type) || file.size < 1 || file.size > 5 * 1024 * 1024))
+    return json({ error: "برای پرداخت، رسید باید تصویر JPG، PNG یا WebP و حداکثر ۵ مگابایت باشد." }, 400);
+  if (amount === 0 && file && typeof file.arrayBuffer !== "function") return json({ error: "فایل رسید معتبر نیست." }, 400);
   if (payer.length < 2)
     return json({ error: "نام پرداخت‌کننده را وارد کنید." }, 400);
-  const chosen = planId ? [planId] : Array.isArray(selected) ? [...new Set(selected.map(x => String(x?.id || x)).slice(0, 10))] : [];
-  if (!chosen.length || chosen.some(id => !CATALOG[id])) return json({ error: "بسته انتخاب‌شده معتبر نیست." }, 400);
-  if (chosen.length > 1 && chosen.some(id => ["monthly","quarterly","six_months","yearly"].includes(id)))
-    return json({ error: "اشتراک کامل را جداگانه ثبت کنید." }, 400);
-  const items = chosen.map(id => ({ id, ...CATALOG[id] }));
+  const items = getChosenItems(planId, selected);
+  if (!items) return json({ error: "بسته انتخاب‌شده معتبر نیست." }, 400);
   const subtotal = items.reduce((sum, item) => sum + item.price, 0);
-  const amount = items.length >= 2 ? subtotal - Math.round(subtotal * 0.2) : subtotal;
+  const regularAmount = items.length >= 2 ? subtotal - Math.round(subtotal * 0.2) : subtotal;
+  const couponCode = String(form.get("coupon_code") || "").trim();
+  const couponValid = couponCode ? await isReviewCouponValid(couponCode) : false;
+  if (couponCode && !couponValid) return json({ error: "کد تخفیف معتبر نیست." }, 400);
+  const amount = couponValid ? 0 : regularAmount;
   const id = crypto.randomUUID();
   const accessKey = hex(crypto.getRandomValues(new Uint8Array(32)));
   const accessHash = await hash(accessKey);
@@ -149,6 +179,7 @@ async function submit(request, env) {
     tracking ? `شماره پیگیری: ${esc(tracking)}` : "شماره پیگیری: ثبت نشده",
     `بسته: ${meta.map(x => esc(x.title)).join("، ")}`,
     `مبلغ: ${amount.toLocaleString("fa-IR")} تومان`,
+    couponValid ? "🎟️ کد بررسی ایتا: تخفیف ۱۰۰٪ اعمال شد (بدون پرداخت)" : "",
     "وضعیت: در انتظار بررسی و تأیید مدیر"
   ].join("\n");
   try { await sendReceipt(env, message, file); }
@@ -302,6 +333,7 @@ export async function onRequest({ request, env }) {
     if (request.method === "POST" && request.headers.get("content-type")?.includes("application/json")) {
       let actionBody; try { actionBody = await request.clone().json(); } catch { actionBody = {}; }
       if (actionBody.action === "welcome") return sendWelcome(request, env);
+      if (actionBody.action === "coupon_validate") return validateCoupon(request);
     }
     if (request.method === "POST" && request.headers.get("content-type")?.includes("multipart/form-data")) return submit(request, env);
     if (request.method === "GET" && url.searchParams.has("key")) return getStatus(url, env);
