@@ -339,15 +339,20 @@ export async function onRequest({ request, env }) {
     "access-control-allow-origin": "*", "access-control-allow-methods": "GET, POST, OPTIONS",
     "access-control-allow-headers": "content-type, x-admin-secret", "access-control-max-age": "86400", "vary": "Origin"
   }});
-  if (!env.DB) return json({ error: "پایگاه داده هیلافود در دسترس نیست." }, 503);
   try {
-    await ensureTables(env.DB, env);
     const url = new URL(request.url);
     if (request.method === "POST" && request.headers.get("content-type")?.includes("application/json")) {
       let actionBody; try { actionBody = await request.clone().json(); } catch { actionBody = {}; }
-      if (actionBody.action === "welcome") return sendWelcome(request, env);
+      // Coupon validation is stateless; do not wait for D1 setup or database availability.
       if (actionBody.action === "coupon_validate") return validateCoupon(request);
+      if (actionBody.action === "welcome") {
+        if (!env.DB) return json({ error: "پایگاه داده هیلافود در دسترس نیست." }, 503);
+        await ensureTables(env.DB, env);
+        return sendWelcome(request, env);
+      }
     }
+    if (!env.DB) return json({ error: "پایگاه داده هیلافود در دسترس نیست." }, 503);
+    await ensureTables(env.DB, env);
     if (request.method === "POST" && request.headers.get("content-type")?.includes("multipart/form-data")) return submit(request, env);
     if (request.method === "GET" && url.searchParams.has("key")) return getStatus(url, env);
     if (request.method === "GET") return adminGet(request, env);
