@@ -143,13 +143,10 @@ async function submit(request, env) {
   const payer = String(form.get("payer_name") || "").trim().slice(0, 100);
   const tracking = String(form.get("tracking_number") || "").trim().slice(0, 80);
   const consent = String(form.get("privacy_consent") || "") === "true";
-  if (!consent) return json({ error: "رضایت ارسال اطلاعات برای بررسی پرداخت ثبت نشده است." }, 400);
   if (!env.EITAA_TOKEN) return json({ error: "تنظیمات امن سرور پرداخت کامل نیست." }, 503);
   const planId = String(form.get("plan_id") || "").trim();
   let selected = [];
   try { selected = JSON.parse(String(form.get("items") || "[]")); } catch {}
-  if (payer.length < 2)
-    return json({ error: "نام پرداخت‌کننده را وارد کنید." }, 400);
   const items = getChosenItems(planId, selected);
   if (!items) return json({ error: "بسته انتخاب‌شده معتبر نیست." }, 400);
   const subtotal = items.reduce((sum, item) => sum + item.price, 0);
@@ -158,6 +155,8 @@ async function submit(request, env) {
   const couponValid = couponCode ? await isReviewCouponValid(couponCode) : false;
   if (couponCode && !couponValid) return json({ error: "کد تخفیف معتبر نیست." }, 400);
   const amount = couponValid ? 0 : regularAmount;
+  if (!couponValid && payer.length < 2) return json({ error: "نام پرداخت‌کننده را وارد کنید." }, 400);
+  if (!couponValid && !consent) return json({ error: "رضایت ارسال اطلاعات برای بررسی پرداخت ثبت نشده است." }, 400);
   if (amount > 0 && (!file || typeof file.arrayBuffer !== "function" || !/^image\/(jpeg|png|webp)$/.test(file.type) || file.size < 1 || file.size > 5 * 1024 * 1024))
     return json({ error: "برای پرداخت، رسید باید تصویر JPG، PNG یا WebP و حداکثر ۵ مگابایت باشد." }, 400);
   if (amount === 0 && file && typeof file.arrayBuffer !== "function") return json({ error: "فایل رسید معتبر نیست." }, 400);
@@ -171,7 +170,7 @@ async function submit(request, env) {
     encryptPii(payer, env), encryptPii("", env), encryptPii(tracking, env)
   ]);
   await env.DB.prepare("INSERT INTO mamanyar_payment_requests (id,payer_name,phone,tracking_number,items_json,amount,status,access_hash,created_at,phone_lookup,privacy_consent_at) VALUES (?,?,?,?,?,?,'pending',?,?,?,?)")
-    .bind(id, payerEnc, phoneEnc, trackingEnc, JSON.stringify(meta), amount, accessHash, now, lookup, now).run();
+    .bind(id, payerEnc, phoneEnc, trackingEnc, JSON.stringify(meta), amount, accessHash, now, lookup, consent ? now : null).run();
   if (couponValid) {
     const reviewedAt = now;
     await env.DB.prepare("UPDATE mamanyar_payment_requests SET status='approved',reviewed_at=? WHERE id=? AND status='pending'")
@@ -189,7 +188,7 @@ async function submit(request, env) {
   const message = [
     couponValid ? "🎟️ درخواست کد تخفیف ۱۰۰٪ مامان‌یار (فعال‌سازی خودکار)" : "🧾 درخواست پرداخت جدید مامان‌یار",
     `شناسه: ${id}`,
-    `نام پرداخت‌کننده: ${esc(payer)}`,
+    `نام پرداخت‌کننده: ${payer ? esc(payer) : "ثبت نشده (کد تخفیف ۱۰۰٪)"}`,
     tracking ? `شماره پیگیری: ${esc(tracking)}` : "شماره پیگیری: ثبت نشده",
     `بسته: ${meta.map(x => esc(x.title)).join("، ")}`,
     `مبلغ: ${amount.toLocaleString("fa-IR")} تومان`,
