@@ -172,16 +172,30 @@ async function submit(request, env) {
   ]);
   await env.DB.prepare("INSERT INTO mamanyar_payment_requests (id,payer_name,phone,tracking_number,items_json,amount,status,access_hash,created_at,phone_lookup,privacy_consent_at) VALUES (?,?,?,?,?,?,'pending',?,?,?,?)")
     .bind(id, payerEnc, phoneEnc, trackingEnc, JSON.stringify(meta), amount, accessHash, now, lookup, now).run();
+  if (couponValid) {
+    const reviewedAt = now;
+    await env.DB.prepare("UPDATE mamanyar_payment_requests SET status='approved',reviewed_at=? WHERE id=? AND status='pending'")
+      .bind(reviewedAt, id).run();
+    const statements = [];
+    for (const item of meta) for (const grant of item.grants || []) {
+      const expiresAt = item.accessType === "permanent"
+        ? "9999-12-31T23:59:59.999Z"
+        : new Date(Date.parse(reviewedAt) + Number(item.days || 30) * 86400000).toISOString();
+      statements.push(env.DB.prepare("INSERT OR IGNORE INTO mamanyar_entitlements (request_id,entitlement_id,starts_at,expires_at) VALUES (?,?,?,?)")
+        .bind(id, grant, reviewedAt, expiresAt));
+    }
+    if (statements.length) await env.DB.batch(statements);
+  }
   const message = [
-    "🧾 درخواست پرداخت جدید مامان‌یار",
+    couponValid ? "🎟️ درخواست کد تخفیف ۱۰۰٪ مامان‌یار (فعال‌سازی خودکار)" : "🧾 درخواست پرداخت جدید مامان‌یار",
     `شناسه: ${id}`,
     `نام پرداخت‌کننده: ${esc(payer)}`,
     tracking ? `شماره پیگیری: ${esc(tracking)}` : "شماره پیگیری: ثبت نشده",
     `بسته: ${meta.map(x => esc(x.title)).join("، ")}`,
     `مبلغ: ${amount.toLocaleString("fa-IR")} تومان`,
-    couponValid ? "🎟️ کد بررسی ایتا: تخفیف ۱۰۰٪ اعمال شد (بدون پرداخت)" : "",
-    "وضعیت: در انتظار بررسی و تأیید مدیر"
-  ].join("\n");
+    couponValid ? "وضعیت: کد معتبر؛ خرید به‌صورت خودکار تأیید و فعال شد." : "",
+    couponValid ? "" : "وضعیت: در انتظار بررسی و تأیید مدیر"
+  ].filter(Boolean).join("\n");
   try { await sendReceipt(env, message, file); }
   catch (error) {
     // Keep the provider response in server logs for diagnosis; never log the bot token or receipt.
@@ -189,7 +203,7 @@ async function submit(request, env) {
     await env.DB.prepare("DELETE FROM mamanyar_payment_requests WHERE id = ?").bind(id).run();
     return json({ error: "ارسال رسید به ایتا انجام نشد؛ درخواست ثبت نشد. لطفاً چند دقیقه بعد دوباره تلاش کنید." }, 502);
   }
-  return json({ ok: true, requestId: id, accessKey, status: "pending", amount });
+  return json({ ok: true, requestId: id, accessKey, status: couponValid ? "approved" : "pending", amount });
 }
 async function validateEitaaInitData(raw, token) {
   if (!raw || typeof raw !== "string" || raw.length > 10000 || !token) return null;
