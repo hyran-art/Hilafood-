@@ -148,9 +148,6 @@ async function submit(request, env) {
   const planId = String(form.get("plan_id") || "").trim();
   let selected = [];
   try { selected = JSON.parse(String(form.get("items") || "[]")); } catch {}
-  if (amount > 0 && (!file || typeof file.arrayBuffer !== "function" || !/^image\/(jpeg|png|webp)$/.test(file.type) || file.size < 1 || file.size > 5 * 1024 * 1024))
-    return json({ error: "برای پرداخت، رسید باید تصویر JPG، PNG یا WebP و حداکثر ۵ مگابایت باشد." }, 400);
-  if (amount === 0 && file && typeof file.arrayBuffer !== "function") return json({ error: "فایل رسید معتبر نیست." }, 400);
   if (payer.length < 2)
     return json({ error: "نام پرداخت‌کننده را وارد کنید." }, 400);
   const items = getChosenItems(planId, selected);
@@ -161,6 +158,9 @@ async function submit(request, env) {
   const couponValid = couponCode ? await isReviewCouponValid(couponCode) : false;
   if (couponCode && !couponValid) return json({ error: "کد تخفیف معتبر نیست." }, 400);
   const amount = couponValid ? 0 : regularAmount;
+  if (amount > 0 && (!file || typeof file.arrayBuffer !== "function" || !/^image\/(jpeg|png|webp)$/.test(file.type) || file.size < 1 || file.size > 5 * 1024 * 1024))
+    return json({ error: "برای پرداخت، رسید باید تصویر JPG، PNG یا WebP و حداکثر ۵ مگابایت باشد." }, 400);
+  if (amount === 0 && file && typeof file.arrayBuffer !== "function") return json({ error: "فایل رسید معتبر نیست." }, 400);
   const id = crypto.randomUUID();
   const accessKey = hex(crypto.getRandomValues(new Uint8Array(32)));
   const accessHash = await hash(accessKey);
